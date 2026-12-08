@@ -1,0 +1,36 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@keyframes experience-meter-fill {
+  from { stroke-dasharray: 0 100; }
+}
+
+@keyframes experience-meter-sweep {
+  from { transform: rotate(0deg); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .experience-meter-fill {
+    animation: experience-meter-fill 650ms ease-out both;
+  }
+
+  .experience-meter-needle {
+    animation: experience-meter-sweep 650ms ease-out both;
+  }
+}
+
+html {
+  background: #f7f9fb;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+}
+
+button,
+input,
+select {
+  font: inherit;
+}
