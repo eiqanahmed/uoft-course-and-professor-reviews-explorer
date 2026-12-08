@@ -1,0 +1,8 @@
+.env
+.env.*
+target/
+venv/
+.venv/
+__pycache__/
+data_scraping/
+ses_lin_reg_model/
