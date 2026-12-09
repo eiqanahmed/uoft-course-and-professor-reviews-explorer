@@ -3,6 +3,7 @@
 import { ArrowLeft, GraduationCap, Loader2, Search, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getCombinationSummary, getCourse, getOverview, getProfessor, searchEntities } from "./api";
+import snapshotData from "./data/overview-snapshot.json";
 import type {
   CombinationPrediction,
   CourseDetail,
@@ -17,12 +18,13 @@ type Selection =
   | { kind: "course"; id: string; detail: CourseDetail }
   | { kind: "professor"; id: number; detail: ProfessorDetail };
 
-const emptyOverview: Overview = {
-  totals: { reviews: 0, courses: 0, professors: 0 },
-  topCourses: [],
-  topProfessors: [],
-  grades: [],
+const overviewCacheKey = "uoft-review-explorer:overview:v1";
+const snapshot = snapshotData as {
+  overview: Overview;
+  courses: Partial<Record<string, CourseDetail>>;
+  professors: Partial<Record<number, ProfessorDetail>>;
 };
+const { courses: featuredCourses, professors: featuredProfessors } = snapshot;
 
 function format(value: number | null | undefined, suffix = "") {
   return value === null || value === undefined || Number.isNaN(value) ? "n/a" : `${value}${suffix}`;
@@ -193,9 +195,10 @@ function SummaryText({ text }: { text: string }) {
 }
 
 export function App() {
-  const [overview, setOverview] = useState<Overview>(emptyOverview);
-  const [courses, setCourses] = useState<CourseSummary[]>([]);
-  const [professors, setProfessors] = useState<ProfessorSummary[]>([]);
+  const [overview, setOverview] = useState<Overview>(snapshot.overview);
+  const [courses, setCourses] = useState<CourseSummary[]>(snapshot.overview.topCourses);
+  const [professors, setProfessors] = useState<ProfessorSummary[]>(snapshot.overview.topProfessors);
+  const [pending, setPending] = useState<string | null>(null);
   const [combinationPrediction, setCombinationPrediction] = useState<CombinationPrediction | null>(null);
   const [combinationSummaryLoading, setCombinationSummaryLoading] = useState(false);
   const [combinationSummaryError, setCombinationSummaryError] = useState<string | null>(null);
@@ -211,15 +214,31 @@ export function App() {
   const searchRequestIdRef = useRef(0);
 
   useEffect(() => {
+    let active = true;
+    function showOverview(data: Overview) {
+      setOverview(data);
+      if (!hasSearchedRef.current) {
+        setCourses(data.topCourses);
+        setProfessors(data.topProfessors);
+      }
+    }
+
+    try {
+      const cached = JSON.parse(localStorage.getItem(overviewCacheKey) ?? "null") as Overview | null;
+      if (cached?.totals && Array.isArray(cached.topCourses) && Array.isArray(cached.topProfessors)) {
+        showOverview(cached);
+      }
+    } catch {
+      // The bundled snapshot is available when browser storage is blocked or invalid.
+    }
     getOverview()
       .then((data) => {
-        setOverview(data);
-        if (!hasSearchedRef.current) {
-          setCourses(data.topCourses);
-          setProfessors(data.topProfessors);
-        }
+        if (!active) return;
+        showOverview(data);
+        localStorage.setItem(overviewCacheKey, JSON.stringify(data));
       })
-      .catch((err: Error) => setError(err.message));
+      .catch(() => {});
+    return () => { active = false; };
   }, []);
 
   async function runSearch() {
@@ -227,8 +246,15 @@ export function App() {
     const requestId = searchRequestIdRef.current + 1;
     searchRequestIdRef.current = requestId;
     const params = searchParams("12");
-    const data = await searchEntities(params);
+    setError(null);
+    setPending("Searching…");
+    const data = await searchEntities(params).catch(() => null);
     if (requestId !== searchRequestIdRef.current) {
+      return;
+    }
+    setPending(null);
+    if (!data) {
+      setError("Search is temporarily unavailable. Please try again.");
       return;
     }
     setCourses(data.courses);
@@ -273,7 +299,14 @@ export function App() {
     return params;
   }
 
-  async function openCourse(courseCode: string, preserveContext = false) {
+  async function openDetail(
+    cached: Selection | null,
+    fetchDetail: () => Promise<Selection>,
+    preserveContext: boolean,
+  ) {
+    const requestId = ++searchRequestIdRef.current;
+    setError(null);
+    setPending(cached ? null : "Loading details…");
     if (preserveContext && selection) {
       setSelectionHistory((history) => [...history, selection]);
     } else {
@@ -282,22 +315,35 @@ export function App() {
     setCombinationPrediction(null);
     setCombinationSummaryLoading(false);
     setCombinationSummaryError(null);
-    setSelection({ kind: "course", id: courseCode, detail: await getCourse(courseCode) });
+    if (cached) setSelection(cached);
+    const fresh = await fetchDetail().catch(() => null);
+    if (requestId !== searchRequestIdRef.current) return;
+    setPending(null);
+    if (fresh) setSelection(fresh);
+    else if (!cached) setError("Details are temporarily unavailable. Please try again.");
   }
 
-  async function openProfessor(professorId: number, preserveContext = false) {
-    if (preserveContext && selection) {
-      setSelectionHistory((history) => [...history, selection]);
-    } else {
-      setSelectionHistory([]);
-    }
-    setCombinationPrediction(null);
-    setCombinationSummaryLoading(false);
-    setCombinationSummaryError(null);
-    setSelection({ kind: "professor", id: professorId, detail: await getProfessor(professorId) });
+  function openCourse(courseCode: string, preserveContext = false) {
+    const detail = featuredCourses[courseCode];
+    return openDetail(
+      detail ? { kind: "course", id: courseCode, detail } : null,
+      async () => ({ kind: "course", id: courseCode, detail: await getCourse(courseCode) }),
+      preserveContext,
+    );
+  }
+
+  function openProfessor(professorId: number, preserveContext = false) {
+    const detail = featuredProfessors[professorId];
+    return openDetail(
+      detail ? { kind: "professor", id: professorId, detail } : null,
+      async () => ({ kind: "professor", id: professorId, detail: await getProfessor(professorId) }),
+      preserveContext,
+    );
   }
 
   function goBackSelection() {
+    ++searchRequestIdRef.current;
+    setPending(null);
     setSelectionHistory((history) => {
       const previous = history.at(-1);
       if (previous) {
@@ -328,6 +374,12 @@ export function App() {
       </header>
 
       {error ? <div className="mb-4 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{error}</div> : null}
+      {pending && (
+        <p role="status" className="mb-4 flex items-center gap-2 text-sm text-muted">
+          <Loader2 aria-hidden="true" className="h-4 w-4 motion-safe:animate-spin" />
+          {pending}
+        </p>
+      )}
 
       <section className="rounded-lg border border-line bg-white p-4">
         <h2 className="mb-2 text-sm font-bold text-ink">General Search</h2>
